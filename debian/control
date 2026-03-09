@@ -1,21 +1,19 @@
 Source: xfonts-utils
 Section: x11
 Priority: optional
-Maintainer: Deepin Developer <deepin-dev@deepin.org>
+Maintainer: Debian X Strike Force <debian-x@lists.debian.org>
 Build-Depends:
- debhelper (>= 9),
- pkg-config,
+ debhelper-compat (= 13),
+ pkgconf,
  quilt,
- autotools-dev,
- libx11-dev (>= 2:1.0.0),
- x11proto-core-dev (>= 7.0.25),
- libfreetype6-dev,
+ libx11-dev,
+ libfreetype-dev,
  libfontenc-dev,
- xutils-dev (>= 1:7.5+4),
- x11proto-fonts-dev,
-Standards-Version: 3.9.2
-#Vcs-Git
-#Vcs-Browser
+ x11proto-dev,
+ xutils-dev,
+Standards-Version: 4.7.0
+Vcs-Git: https://salsa.debian.org/xorg-team/font/xfonts-utils
+Vcs-Browser: https://salsa.debian.org/xorg-team/font/xfonts-utils
 
 Package: xfonts-utils
 Architecture: any

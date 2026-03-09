@@ -39,15 +39,14 @@ usage(void)
 {
     fprintf(stderr, "Usage:\n");
     fprintf(stderr, 
-            "fonttosfnt [ -v ] [ -c ] [ -b ] [ -r ] [ -g n ] [ -m n ] -o font.ttf "
-            "[ -- ] font ...\n");
+            "fonttosfnt [ -v ] [ -c ] [ -b ] [ -r ] [ -g n ] [ -m n ] -o font.otb "
+            "[ -- ] [ font ] ...\n");
 }
 
 int
 main(int argc, char **argv)
 {
     int i;
-    int rc;
     char *output = NULL;
     FontPtr font;
 
@@ -106,8 +105,18 @@ main(int argc, char **argv)
 
     font = makeFont();
 
-    while(i < argc) {
-        rc = readFile(argv[i], font);
+    if(argc - i > 1)
+	fprintf(stderr,
+	    "You are requesting to put more than one font into a single OpenType font.\n"
+	    "This is not recommended. The global font metrics will not match every font face.\n"
+	    "The creation of an OpenType font collection is recommended.\n");
+
+    if(i == argc) {
+        int rc = readFile(NULL, font);
+        if(rc != 0)
+            exit(1);
+    } else while(i < argc) {
+        int rc = readFile(argv[i], font);
         if(rc != 0)
             exit(1);
         i++;

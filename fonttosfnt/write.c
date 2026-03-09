@@ -61,7 +61,6 @@ static int writemaxp(FILE*, FontPtr);
 static int writename(FILE*, FontPtr);
 static int writepost(FILE*, FontPtr);
 
-int max_awidth, min_x, min_y, max_x, max_y;
 static CmapPtr current_cmap = NULL;
 static int numglyphs, nummetrics;
 static int write_error_occurred, read_error_occurred;
@@ -206,6 +205,113 @@ readULONG(FILE *out)
     return ntohl(val);
 }
 
+void
+fontMetrics(FontPtr font)
+{
+    double sumAwidth = 0;
+    unsigned count = 0;
+
+    font->metrics.maxAwidth = 0;
+    font->metrics.maxX = -10000 * TWO_SIXTEENTH;
+    font->metrics.maxY = -10000 * TWO_SIXTEENTH;
+    font->metrics.minX = 10000 * TWO_SIXTEENTH;
+    font->metrics.minY = 10000 * TWO_SIXTEENTH;
+
+    for(int i = 0; i < FONT_CODES; i++) {
+        int awidth, x0, y0, x1, y1;
+        int rc = glyphMetrics(font, i, &awidth, &x0, &y0, &x1, &y1);
+        if(rc < 0)
+            continue;
+
+        if(awidth > font->metrics.maxAwidth) font->metrics.maxAwidth = awidth;
+        if(x0 < font->metrics.minX) font->metrics.minX = x0;
+        if(y0 < font->metrics.minY) font->metrics.minY = y0;
+        if(x1 > font->metrics.maxX) font->metrics.maxX = x1;
+        if(y1 > font->metrics.maxY) font->metrics.maxY = y1;
+
+	if(awidth > 0) {
+	    sumAwidth += awidth;
+	    count++;
+	}
+    }
+
+    if (count) font->metrics.awidth = sumAwidth / count;
+
+    font->metrics.size = TWO_SIXTEENTH;
+
+    if(font->pxMetrics.size == UNDEF) {
+	font->pxMetrics.size = font->pxMetrics.height;
+    }
+
+    font->metrics.height = font->pxMetrics.height
+	* font->metrics.size / font->pxMetrics.size;
+
+    if(font->pxMetrics.ascent == UNDEF) {
+	font->metrics.ascent = font->metrics.maxY;
+	font->pxMetrics.ascent =
+	    font->metrics.ascent
+	    * font->pxMetrics.size / font->metrics.size;
+    }
+    else
+	font->metrics.ascent =
+	    font->pxMetrics.ascent
+	    * font->metrics.size / font->pxMetrics.size;
+
+    if(font->pxMetrics.descent == UNDEF) {
+	font->metrics.descent = - font->metrics.minY;
+	font->pxMetrics.descent =
+	    font->metrics.descent
+	    * font->pxMetrics.size / font->metrics.size;
+    }
+    else
+	font->metrics.descent =
+	    font->pxMetrics.descent
+	    * font->metrics.size / font->pxMetrics.size;
+
+    if(font->pxMetrics.capHeight == UNDEF) {
+	if(glyphMetrics(font, 'X', NULL, NULL, NULL, NULL, &font->metrics.capHeight) != 1)
+	    font->metrics.capHeight = font->metrics.ascent;
+	font->pxMetrics.capHeight =
+	    font->metrics.capHeight * font->pxMetrics.size / font->metrics.size;
+    }
+    else
+	font->metrics.capHeight =
+	    font->pxMetrics.capHeight
+	    * font->metrics.size / font->pxMetrics.size;
+
+    if(font->pxMetrics.xHeight == UNDEF) {
+	if(glyphMetrics(font, 'x', NULL, NULL, NULL, NULL, &font->metrics.xHeight) != 1)
+	    font->metrics.xHeight = font->metrics.capHeight * 2 / 3;
+	font->pxMetrics.xHeight =
+	    font->metrics.xHeight * font->pxMetrics.size / font->metrics.size;
+    }
+    else
+	font->metrics.xHeight =
+	    font->pxMetrics.xHeight
+	    * font->metrics.size / font->pxMetrics.size;
+
+    if(font->pxMetrics.underlinePosition == UNDEF)
+	font->metrics.underlinePosition = - font->metrics.descent * 2;
+    else {
+	font->metrics.underlinePosition =
+	    font->pxMetrics.underlinePosition
+	    * font->metrics.size / font->pxMetrics.size;
+    }
+
+    if(font->pxMetrics.underlineThickness == UNDEF)
+	/* make sure thickness is at least one pixel. */
+	/* TODO: this could be refined according to
+	 * X Logical Font Description Conventions (xlfd.txt)
+	 * by also considering the font weight. */
+	font->metrics.underlineThickness =
+	    font->metrics.size
+	    / (font->pxMetrics.size < 9 ? font->pxMetrics.size : 9);
+    else
+	font->metrics.underlineThickness =
+	    font->pxMetrics.underlineThickness
+	    * font->metrics.size / font->pxMetrics.size;
+}
+
 int 
 writeFile(char *filename, FontPtr font)
 {
@@ -219,8 +325,6 @@ writeFile(char *filename, FontPtr font)
     int offset[15], length[15];
     StrikePtr strike;
 
-    fontMetrics(font, &max_awidth, &min_x, &min_y, &max_x, &max_y);
-
     out = fopen(filename, "wb+");
     if(out == NULL)
         return -1;
@@ -228,8 +332,10 @@ writeFile(char *filename, FontPtr font)
     current_cmap = makeCmap(font);
     if(current_cmap == NULL) {
         fprintf(stderr, "Couldn't build cmap.\n");
-        return -1;
+        goto fail;
     }
+
+    fontMetrics(font);
 
     write_error_occurred = 0;
     read_error_occurred = 0;
@@ -255,7 +361,7 @@ writeFile(char *filename, FontPtr font)
         strike->indexSubTables = makeIndexSubTables(strike, current_cmap);
         if(!strike->indexSubTables) {
             fprintf(stderr, "Couldn't build indexSubTable.\n");
-            return -1;
+            goto fail;
         }
         strike = strike->next;
     }
@@ -341,6 +447,7 @@ writeFile(char *filename, FontPtr font)
     return 0;
 
  fail:
+    fclose(out);
     unlink(filename);
     return -1;
 }
@@ -375,7 +482,6 @@ static unsigned
 computeChecksum(FILE *out, int offset, int length)
 {
     int rc;
-    int i;
     unsigned sum = 0;
 
     if(offset % 4 != 0) {
@@ -390,7 +496,7 @@ computeChecksum(FILE *out, int offset, int length)
     }
 
     /* This relies on the fact that we always pad tables with zeroes. */
-    for(i = 0; i < length; i += 4) {
+    for(int i = 0; i < length; i += 4) {
         sum += readULONG(out);
     }
     return sum;
@@ -399,12 +505,9 @@ computeChecksum(FILE *out, int offset, int length)
 static int
 fixupDir(FILE *out, FontPtr font, int numTables, int *offset, int *length)
 {
-    int rc, i;
-    unsigned sum;
-
-    for(i = 0; i < numTables; i++) {
-        sum = computeChecksum(out, offset[i], length[i]);
-        rc = fseek(out, 12 + 16 * i + 4, SEEK_SET);
+    for(int i = 0; i < numTables; i++) {
+        unsigned sum = computeChecksum(out, offset[i], length[i]);
+        int rc = fseek(out, 12 + 16 * i + 4, SEEK_SET);
         if(rc != 0) {
             perror("Couldn't seek");
             return -1;
@@ -434,8 +537,8 @@ fixupChecksum(FILE *out, int full_length, int head_position)
 static int 
 writehead(FILE* out, FontPtr font)
 {
-    int time_hi;
-    unsigned time_lo;
+    int time_hi = 0;
+    unsigned time_lo = 0;
 
     macTime(&time_hi, &time_lo);
 
@@ -451,10 +554,12 @@ writehead(FILE* out, FontPtr font)
     writeLONG(out, time_hi);    /* modified */
     writeULONG(out, time_lo);
 
-    writeUSHORT(out, FONT_UNITS_FLOOR(min_x));
-    writeUSHORT(out, FONT_UNITS_FLOOR(min_y));
-    writeUSHORT(out, FONT_UNITS_CEIL(max_x));
-    writeUSHORT(out, FONT_UNITS_CEIL(max_y));
+    /* bounding box for all glyphs */
+    writeUSHORT(out, FONT_UNITS_FLOOR(font->metrics.minX));
+    writeUSHORT(out, FONT_UNITS_FLOOR(font->metrics.minY));
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.maxX));
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.maxY));
+
     writeUSHORT(out, font->flags); /* macStyle */
     writeUSHORT(out, 1);        /* lowestRecPPEM */
     writeSHORT(out, 0);         /* fontDirectionHint */
@@ -467,19 +572,18 @@ static int
 outputRaster(FILE *out, char *raster, int width, int height, int stride,
              int bit_aligned)
 {
-    int i, j;
     int len = 0;
 
     if(!bit_aligned || width % 8 == 0) {
-        for(i = 0; i < height; i++) {
+        for(int i = 0; i < height; i++) {
             writeCHARs(out, raster + i * stride, (width + 7) / 8);
             len += (width + 7) / 8;
         }
     } else {
         int bit = 0;
         unsigned char v = 0;
-        for(i = 0; i < height; i++) {
-            for(j = 0; j < width; j++) {
+        for(int i = 0; i < height; i++) {
+            for(int j = 0; j < width; j++) {
                 if(BITREF(raster, stride, j, i))
                     v |= 1 << (7 - bit);
                 bit++;
@@ -503,9 +607,6 @@ static int
 writeEBDT(FILE* out, FontPtr font)
 {
     StrikePtr strike;
-    BitmapPtr bitmap;
-    IndexSubTablePtr table;
-    int i;
     int offset;
     int ebdt_start;
 
@@ -516,10 +617,10 @@ writeEBDT(FILE* out, FontPtr font)
 
     strike = font->strikes;
     while(strike) {
-        table = strike->indexSubTables;
+        IndexSubTablePtr table = strike->indexSubTables;
         while(table) {
-            for(i = table->firstGlyphIndex; i <= table->lastGlyphIndex; i++) {
-                bitmap = strikeBitmapIndex(strike, current_cmap, i);
+            for(int i = table->firstGlyphIndex; i <= table->lastGlyphIndex; i++) {
+                BitmapPtr bitmap = strikeBitmapIndex(strike, current_cmap, i);
                 bitmap->location = offset;
                 if(bit_aligned_flag && table->constantMetrics) {
                     /* image format 5 */
@@ -549,33 +650,11 @@ writeEBDT(FILE* out, FontPtr font)
     return 0;
 }
 
-static int
-writeSbitLineMetrics(FILE *out, StrikePtr strike, int num, int den)
-{
-    int width_max, x_min, y_min, x_max, y_max;
-    strikeMetrics(strike, &width_max, &x_min, &y_min, &x_max, &y_max);
-
-    writeCHAR(out, y_max);      /* ascender */
-    writeCHAR(out, y_min);      /* descender */
-    writeBYTE(out, width_max);  /* widthMax */
-    writeCHAR(out, num);          /* caretSlopeNumerator */
-    writeCHAR(out, den);          /* caretSlopeDenominator */
-    writeCHAR(out, 0);          /* caretOffset */
-    writeCHAR(out, 0);          /* minOriginSB */
-    writeCHAR(out, 0);          /* minAdvanceSB */
-    writeCHAR(out, 0);          /* maxBeforeBL */
-    writeCHAR(out, 0);          /* minAfterBL */
-    writeCHAR(out, 0);          /* pad1 */
-    writeCHAR(out, 0);          /* pad2 */
-    return 0;
-}
-
 static int 
 writeEBLC(FILE* out, FontPtr font)
 {
-    int i, rc, numstrikes, eblc_start, num, den;
+    int numstrikes, eblc_start, num, den;
     StrikePtr strike;
-    IndexSubTablePtr table;
 
     degreesToFraction(font->italicAngle, &num, &den);
 
@@ -599,8 +678,20 @@ writeEBLC(FILE* out, FontPtr font)
         writeULONG(out, 0xDEADFACE); /* indexTablesSize */
         writeULONG(out, 0xDEADFACE); /* numberOfIndexSubTables */
         writeULONG(out, 0);     /* colorRef */
-        writeSbitLineMetrics(out, strike, num, den);
-        writeSbitLineMetrics(out, strike, num, den);
+	for (int i = 0; i <= 1; i++) {
+	  writeCHAR(out, font->pxMetrics.ascent);	/* ascender */
+	  writeCHAR(out, -font->pxMetrics.descent);	/* descender */
+	  writeBYTE(out, strikeMaxWidth(strike));	/* widthMax */
+	  writeCHAR(out, num);				/* caretSlopeNumerator */
+	  writeCHAR(out, den);				/* caretSlopeDenominator */
+	  writeCHAR(out, 0);				/* caretOffset */
+	  writeCHAR(out, 0);				/* minOriginSB */
+	  writeCHAR(out, 0);				/* minAdvanceSB */
+	  writeCHAR(out, 0);				/* maxBeforeBL */
+	  writeCHAR(out, 0);				/* minAfterBL */
+	  writeCHAR(out, 0);				/* pad1 */
+	  writeCHAR(out, 0);				/* pad2 */
+	}
         writeUSHORT(out, 0);    /* startGlyphIndex */
         writeUSHORT(out, 0xFFFD); /* endGlyphIndex */
         writeBYTE(out, strike->sizeX); /* ppemX */
@@ -613,8 +704,9 @@ writeEBLC(FILE* out, FontPtr font)
     /* indexSubTableArray, one per strike */
     strike = font->strikes;
     while(strike) {
-        int endoffset;
+        int endoffset, rc;
         int numtables = 0;
+        IndexSubTablePtr table;
 
         strike->indexSubTableLocation = ftell(out);
         table = strike->indexSubTables;
@@ -648,17 +740,17 @@ writeEBLC(FILE* out, FontPtr font)
     /* actual indexSubTables */
     strike = font->strikes;
     while(strike) {
-        int vertAdvance, y_min, y_max;
-        strikeMetrics(strike, NULL, NULL, &y_min, NULL, &y_max);
-        vertAdvance = y_max - y_min;
-        table = strike->indexSubTables;
+        IndexSubTablePtr table = strike->indexSubTables;
         while(table) {
-            int location;
+            int location, rc;
             int data_location;
             int short_offsets;
-            int offset;
 
             location = ftell(out);
+            if (location == -1) {
+                perror("Couldn't ftell");
+                return -1;
+            }
             rc = fseek(out, table->location + 4, SEEK_SET);
             if(rc != 0) {
                 perror("Couldn't seek");
@@ -675,7 +767,7 @@ writeEBLC(FILE* out, FontPtr font)
                 strikeBitmapIndex(strike, current_cmap,
                                   table->firstGlyphIndex)->location;
             short_offsets = 1;
-            for(i = table->firstGlyphIndex; i <= table->lastGlyphIndex; i++) {
+            for(int i = table->firstGlyphIndex; i <= table->lastGlyphIndex; i++) {
                 if(strikeBitmapIndex(strike, current_cmap, i)->location -
                    data_location > 0xFFFF) {
                     short_offsets = 0;
@@ -718,11 +810,11 @@ writeEBLC(FILE* out, FontPtr font)
                 writeBYTE(out, bitmap->advanceWidth);
                 writeCHAR(out, bitmap->horiBearingX); /* vertBearingX */
                 writeCHAR(out, bitmap->horiBearingY); /* vertBearingY */
-                writeBYTE(out, vertAdvance); /* vertAdvance */
+                writeBYTE(out, font->metrics.maxAwidth); /* vertAdvance */
             } else {
-                for(i = table->firstGlyphIndex; 
+                for(int i = table->firstGlyphIndex;
                     i <= table->lastGlyphIndex; i++) {
-                    offset = 
+                    int offset = 
                         strikeBitmapIndex(strike, current_cmap, i)->location -
                         data_location;
                     if(short_offsets)
@@ -849,13 +941,15 @@ writehhea(FILE* out, FontPtr font)
     degreesToFraction(font->italicAngle, &num, &den);
 
     writeULONG(out, 0x00010000); /* version */
-    writeSHORT(out, FONT_UNITS_CEIL(max_y)); /* ascender */
-    writeSHORT(out, FONT_UNITS_FLOOR(min_y)); /* descender */
-    writeSHORT(out, FONT_UNITS(TWO_SIXTEENTH / 20)); /* lineGap */
-    writeUSHORT(out, FONT_UNITS(max_awidth)); /* advanceWidthMax */
-    writeSHORT(out, FONT_UNITS_FLOOR(min_x)); /* minLeftSideBearing */
-    writeSHORT(out, FONT_UNITS_FLOOR(min_x)); /* minRightSideBearing */
-    writeSHORT(out, FONT_UNITS_CEIL(max_x)); /* xMaxExtent */
+    writeSHORT(out, FONT_UNITS_CEIL(font->metrics.ascent)); /* ascender */
+    writeSHORT(out, -FONT_UNITS_CEIL(font->metrics.descent)); /* descender */
+    writeSHORT(out, FONT_UNITS(font->metrics.size - font->metrics.ascent - font->metrics.descent));	/* lineGap */
+    writeUSHORT(out, FONT_UNITS(font->metrics.maxAwidth)); /* advanceWidthMax */
+    /* TODO: the next three are not calculated according to spec, are they ?
+     * https://docs.microsoft.com/en-us/typography/opentype/spec/hhea */
+    writeSHORT(out, FONT_UNITS_FLOOR(font->metrics.minX)); /* minLeftSideBearing */
+    writeSHORT(out, FONT_UNITS_FLOOR(font->metrics.minX)); /* minRightSideBearing */
+    writeSHORT(out, FONT_UNITS_CEIL(font->metrics.maxX)); /* xMaxExtent */
     writeSHORT(out, den);       /* caretSlopeRise */
     writeSHORT(out, num);       /* caretSlopeRun */
     writeSHORT(out, 0);         /* reserved */
@@ -871,10 +965,8 @@ writehhea(FILE* out, FontPtr font)
 static int 
 writehmtx(FILE* out, FontPtr font)
 {
-    int rc, i;
-
-    for(i = 0; i <= numglyphs; i++) {
-        int code, width, lsb;
+    for(int i = 0; i <= numglyphs; i++) {
+        int code, width, lsb, rc;
         code = findCode(current_cmap, i);
         if(code < 0)
             rc = -1;
@@ -897,10 +989,8 @@ writehmtx(FILE* out, FontPtr font)
 static int 
 writeloca(FILE* out, FontPtr font)
 {
-    int i;
-
     /* All glyphs undefined -- loca table is empty, so offset 0 */
-    for(i = 0; i < numglyphs; i++) {
+    for(int i = 0; i < numglyphs; i++) {
         writeSHORT(out, 0);
     }
     writeSHORT(out, 0);
@@ -931,14 +1021,13 @@ writemaxp(FILE* out, FontPtr font)
 static int 
 writename(FILE* out, FontPtr font)
 {
-    int i;
     int offset;
 
     writeUSHORT(out, 0);        /* format selector */
     writeUSHORT(out, font->numNames);
     writeUSHORT(out, 6 + font->numNames * 12); /* offset to string storage */
     offset = 0;
-    for(i = 0; i < font->numNames; i++) {
+    for(int i = 0; i < font->numNames; i++) {
         writeUSHORT(out, 3);    /* platform id -- Microsoft */
         writeUSHORT(out, 1);    /* encoding -- Unicode */
         writeUSHORT(out, 0x409); /* language id -- American English */
@@ -947,7 +1036,7 @@ writename(FILE* out, FontPtr font)
         writeUSHORT(out, offset); /* string offset */
         offset += font->names[i].size;
     }
-    for(i = 0; i < font->numNames; i++)
+    for(int i = 0; i < font->numNames; i++)
         writeCHARs(out, font->names[i].value, font->names[i].size);
     return 0;
 }
@@ -955,12 +1044,13 @@ writename(FILE* out, FontPtr font)
 static int 
 writepost(FILE* out, FontPtr font)
 {
-    int i, rc, previous_width, width, fixed_pitch;
+    int previous_width, fixed_pitch;
 
     fixed_pitch = 1;
     previous_width = -1;
-    for(i = 0; i < FONT_CODES; i++) {
-        rc = glyphMetrics(font, i, &width, NULL, NULL, NULL, NULL);
+    for(int i = 0; i < FONT_CODES; i++) {
+        int width = previous_width;
+        int rc = glyphMetrics(font, i, &width, NULL, NULL, NULL, NULL);
         if(rc < 0)
             continue;
         if(previous_width >= 0) {
@@ -974,8 +1064,8 @@ writepost(FILE* out, FontPtr font)
     
     writeULONG(out, 0x00030000); /* FormatType */
     writeULONG(out, font->italicAngle); /* italicAngle */
-    writeSHORT(out, FONT_UNITS(font->underlinePosition));
-    writeSHORT(out, FONT_UNITS(font->underlineThickness));
+    writeSHORT(out, FONT_UNITS(font->metrics.underlinePosition));
+    writeSHORT(out, FONT_UNITS(font->metrics.underlineThickness));
     writeULONG(out, fixed_pitch); /* isFixedPitch */
     writeULONG(out, 0);         /* minMemType42 */
     writeULONG(out, 0);         /* maxMemType42 */
@@ -989,8 +1079,8 @@ writeOS2(FILE* out, FontPtr font)
 {
     int i;
 
-    writeUSHORT(out, 0x0001);
-    writeSHORT(out, FONT_UNITS(max_awidth / 2)); /* xAvgCharWidth; */
+    writeUSHORT(out, 5); /* version */
+    writeSHORT(out, FONT_UNITS(font->metrics.awidth)); /* xAvgCharWidth; */
     writeUSHORT(out, font->weight);  /* usWeightClass; */
     writeUSHORT(out, font->width); /* usWidthClass; */
     writeSHORT(out, 0);         /* fsType; */
@@ -1002,7 +1092,7 @@ writeOS2(FILE* out, FontPtr font)
     writeSHORT(out, UNITS_PER_EM / 5); /* ySuperscriptYSize; */
     writeSHORT(out, 0);         /* ySuperscriptXOffset; */
     writeSHORT(out, UNITS_PER_EM / 5); /* ySuperscriptYOffset; */
-    writeSHORT(out, FONT_UNITS(font->underlineThickness)); 
+    writeSHORT(out, FONT_UNITS(font->metrics.underlineThickness));
     /* yStrikeoutSize; */
     writeSHORT(out, UNITS_PER_EM / 4); /* yStrikeoutPosition; */
     writeSHORT(out, 0);         /* sFamilyClass; */
@@ -1013,17 +1103,38 @@ writeOS2(FILE* out, FontPtr font)
     writeULONG(out, 0x03FF);    /* ulUnicodeRange3; */
     writeULONG(out, 0U);        /* ulUnicodeRange4; */
     writeULONG(out, font->foundry); /* achVendID[4]; */
-    writeUSHORT(out, 0x0040);   /* fsSelection; */
+    i = 0;
+    if (font->flags & FACE_ITALIC)
+	i |= 1 << 0;
+    if (font->flags & FACE_BOLD)
+	i |= 1 << 5;
+    if (!i)
+	i |= 1 << 6;
+#ifndef NO_TYPO_METRICS
+    i |= 1 << 7; /* USE_TYPO_METRICS instead usWin metrics for line spacing. */
+#endif
+    writeUSHORT(out, i);	/* fsSelection; */
     writeUSHORT(out, 0x20);     /* usFirstCharIndex; */
     writeUSHORT(out, 0xFFFD);   /* usLastCharIndex; */
-    writeUSHORT(out, FONT_UNITS_CEIL(max_y)); /* sTypoAscender; */
-    writeUSHORT(out, -FONT_UNITS_FLOOR(min_y)); /* sTypoDescender; */
-    writeUSHORT(out, FONT_UNITS(max_y - min_y));
-    /* sTypoLineGap; */
-    writeUSHORT(out, FONT_UNITS_CEIL(max_y)); /* usWinAscent; */
-    writeUSHORT(out, -FONT_UNITS_FLOOR(min_y)); /* usWinDescent; */
-    writeULONG(out, 3);         /* ulCodePageRange1; */
-    writeULONG(out, 0);         /* ulCodePageRange2; */
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.ascent)); /* sTypoAscender; */
+    writeSHORT(out, -FONT_UNITS_CEIL(font->metrics.descent)); /* sTypoDescender; */
+    writeSHORT(out, FONT_UNITS(font->metrics.size - font->metrics.ascent - font->metrics.descent));	/* sTypoLineGap */
+#ifdef NO_TYPO_METRICS
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.ascent)); /* usWinAscent; */
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.descent)); /* usWinDescent; */
+#else
+    writeUSHORT(out, FONT_UNITS_CEIL(font->metrics.maxY)); /* usWinAscent; */
+    writeUSHORT(out, -FONT_UNITS_FLOOR(font->metrics.minY)); /* usWinDescent; */
+#endif
+    writeULONG(out, 3);						/* ulCodePageRange1; */
+    writeULONG(out, 0);         				/* ulCodePageRange2; */
+    writeSHORT(out, FONT_UNITS_CEIL(font->metrics.xHeight));	/* sxHeight; */
+    writeSHORT(out, FONT_UNITS_CEIL(font->metrics.capHeight));	/* sCapHeight; */
+    writeUSHORT(out, 0); 					/* usDefaultChar; */
+    writeUSHORT(out, 20); 					/* usBreakChar; */
+    writeUSHORT(out, 0); 					/* usMaxContext; */
+    writeUSHORT(out, 0); 					/* usLowerOpticalPointSize; */
+    writeUSHORT(out, 0xffff); 					/* usUpperOpticalPointSize; */
     return 0;
 }
 
@@ -1061,11 +1172,11 @@ writePCLT(FILE* out, FontPtr font)
 
     writeULONG(out, 0x00010000); /* version */
     writeULONG(out, 0);         /* FontNumber */
-    writeUSHORT(out, FONT_UNITS(max_awidth)); /* pitch */
-    writeUSHORT(out, FONT_UNITS(max_y));    /* xHeight */
+    writeUSHORT(out, FONT_UNITS(font->metrics.maxAwidth)); /* pitch */
+    writeUSHORT(out, FONT_UNITS(font->metrics.xHeight));    /* xHeight */
     writeUSHORT(out, style);    /* style */
     writeUSHORT(out, 6 << 12);  /* TypeFamily */
-    writeUSHORT(out, FONT_UNITS(max_y)); /* CapHeight */
+    writeUSHORT(out, FONT_UNITS(font->metrics.xHeight)); /* CapHeight */
     writeUSHORT(out, 0);        /* SymbolSet */
     writeCHARs(out, name, 16);  /* TypeFace */
     writeBYTEs(out, charComplement, 8); /* CharacterComplement */
